@@ -20583,12 +20583,9 @@ async function createDialog() {
         });
         const streamingEnabled = isStreamingSupported(providerType, selectedModel);
         const streamedAnswer = streamingEnabled ? createStreamingAssistantMessageRenderer() : null;
-        const cleanEndpoint = endpoint.replace(/\/$/, '');
         const useResponsesApi = shouldUseResponsesApi(selectedModel);
-        const baseEndpoint = cleanEndpoint.replace(/\/(chat\/completions|responses)$/, '');
-        const url = useResponsesApi
-            ? `${baseEndpoint}/responses`
-            : (cleanEndpoint.endsWith('/chat/completions') ? cleanEndpoint : `${cleanEndpoint}/chat/completions`);
+        const urls = AskPageEndpoint.getOpenAICompatibleUrls(endpoint);
+        const url = useResponsesApi ? urls.responses : urls.chatCompletions;
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const webSearchEnabled = providerType === 'ollama-cloud' && !!activeConfig?.webSearchEnabled;
         const toolOptions = buildTaskToolOptions(taskContext, {

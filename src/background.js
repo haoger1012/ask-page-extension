@@ -2,7 +2,7 @@ if (typeof globalThis.AskPagePlatform === 'undefined' && typeof importScripts ==
     try {
         importScripts('platform-adapter.js', 'endpoint-utils.js');
     } catch (error) {
-        console.warn('[AskPage] Failed to load platform-adapter.js:', error);
+        console.warn('[AskPage] Failed to load platform-adapter.js or endpoint-utils.js:', error);
     }
 }
 
@@ -713,15 +713,15 @@ async function getServiceWorkerRequestUrl(providerType, endpoint) {
         const { PROVIDERS = [] } = await chrome.storage.local.get(['PROVIDERS']);
         const utils = globalThis.AskPageEndpoint;
         for (const provider of PROVIDERS) {
-            if (provider.type !== providerType) {
+            if (provider?.type !== providerType) {
                 continue;
             }
             const result = utils.validateEndpoint(provider[providerConfig.endpointField] || 'http://localhost:11434/v1');
             if (!result.ok || !utils.isLoopbackOrPrivateHost(new URL(result.normalized).hostname)) {
                 continue;
             }
-            const base = result.normalized.replace(/\/(chat\/completions|responses)$/, '');
-            if (endpoint === base + '/responses' || endpoint === base + '/chat/completions') {
+            const urls = utils.getOpenAICompatibleUrls(result.normalized);
+            if (endpoint === urls.responses || endpoint === urls.chatCompletions) {
                 return endpoint;
             }
         }
@@ -775,8 +775,16 @@ chrome.runtime.onConnect.addListener((port) => {
     const abortController = new AbortController();
     let requestStarted = false;
     let requestFinished = false;
+    let keepAliveTimer = null;
+    const stopKeepAlive = () => {
+        if (keepAliveTimer !== null) {
+            clearInterval(keepAliveTimer);
+            keepAliveTimer = null;
+        }
+    };
 
     port.onDisconnect.addListener(() => {
+        stopKeepAlive();
         if (!requestFinished) {
             abortController.abort();
         }
@@ -807,6 +815,15 @@ chrome.runtime.onConnect.addListener((port) => {
                 }
                 const { providerType, endpoint, apiKey, requestBody } = proxyRequest;
                 requestUrl = await getServiceWorkerRequestUrl(providerType, endpoint);
+                if (abortController.signal.aborted) {
+                    return;
+                }
+
+                // Chrome / Edge 的 MV3 背景服務閒置 30 秒會終止，開著 Port 並不足以保活。
+                // 本機模型可能長時間等候標頭或下一段串流，只在通過端點驗證的請求期間維持活動。
+                if (getServiceWorkerProviderConfig(providerType).endpointField && globalThis.AskPagePlatform?.name !== 'safari') {
+                    keepAliveTimer = setInterval(() => chrome.runtime.getPlatformInfo(), 25000);
+                }
                 const response = await fetch(requestUrl, {
                     method: 'POST',
                     headers: getServiceWorkerRequestHeaders(providerType, apiKey),
@@ -875,6 +892,8 @@ chrome.runtime.onConnect.addListener((port) => {
                         message: resolvedError?.message || 'Service Worker 請求失敗。'
                     }
                 });
+            } finally {
+                stopKeepAlive();
             }
         })();
     });
